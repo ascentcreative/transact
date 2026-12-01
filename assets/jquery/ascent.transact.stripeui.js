@@ -16,6 +16,10 @@ var StripeUI = {
         var thisID = (this.element)[0].id;
         var obj = this.element;
 
+        this.processing = false;
+        this.started = false;
+        this.messages = $.extend({}, this.messages, this.options.messages || {});
+
         this.stripe = Stripe(this.options.key);
         this.elements = this.stripe.elements({
             fonts: [
@@ -38,8 +42,16 @@ var StripeUI = {
         let widget = this;
         $(this.element).on('click', '#stripe-submit', function(e) {
 
-            // show the spinner - this will trigger the payment process
             e.preventDefault();
+
+            // Only one payment at a time: ignore further clicks until this one
+            // fails (the button is enabled again) or succeeds (the page moves on).
+            if (widget.processing) {
+                return;
+            }
+            widget.setProcessing(true);
+
+            // show the spinner - this will trigger the payment process
             $('#paymentspinner')
                 .modal({
                     backdrop: 'static',
@@ -48,9 +60,15 @@ var StripeUI = {
                 .modal('show');
 
         });
-        
+
 
         $('#paymentspinner').on('shown.bs.modal', function (e) {
+
+            // The process starts once per click, even if the modal is shown again
+            if (widget.started) {
+                return;
+            }
+            widget.started = true;
 
             let card = widget.card;
             // create the payment method from the card element
@@ -101,14 +119,17 @@ var StripeUI = {
                                 resolve(data);
                             }).fail(function(error) {
                                 // handle errors
-                                if(error.status == 422) {
+                                if(error.status == 422 && error.responseJSON) {
                                     // validation error - cancel the process
                                     // need code to process the validation errors
                                     processValidationErrors(error.responseJSON.errors);
-                                    reject();    
+                                    reject(widget.messages.validation);
                                 } else {
-                                    // otherwise, we have a declined card etc
-                                    reject(error.responseJSON.message);
+                                    // otherwise, we have a declined card etc.
+                                    // The response may not be JSON (a server error page, an
+                                    // expired session, a lost connection), so fall back to a
+                                    // general message rather than failing here.
+                                    reject(widget.responseMessage(error, widget.messages.general));
                                 }
                             });
 
@@ -118,6 +139,12 @@ var StripeUI = {
                 
                 })
                 .then(function (result) {
+
+                    // Nothing to confirm: the card details were rejected above
+                    // (and the failure already handled)
+                    if(!result) {
+                        return;
+                    }
 
                     /** Result is a payment intent. Attempt to confirm it */
                     if(result.object == 'payment_intent') {
@@ -130,9 +157,9 @@ var StripeUI = {
                         ).then(function (result) {
                             if(result.error) {
                                 widget.failFunction(result.error.message);
-                            } else {                    
-                                // success?? or should we poll waiting for the webhook? 
-                                $(document).trigger('transact-success');
+                            } else {
+                                // success?? or should we poll waiting for the webhook?
+                                widget.succeed();
                             }
                         });
                     }
@@ -154,27 +181,25 @@ var StripeUI = {
                                 // failed to confirm
                                 widget.failFunction(result.error.message);
                             } else {
-                                console.log(setup_intent);
-                                // success - proceed
-                                // $(document).trigger('transact-success');
-                                return new Promise(function(resolve, reject) {
-                                    $.ajax({
-                                        type: 'POST',
-                                        url: '/transact/subscribe',
-                                        data: {
-                                            setupIntent: setup_intent.id
-                                        },
-                                        headers: {
-                                            'Accept' : "application/json"
-                                        }
-                                    }).done(function(data, xhr, request) {
-                                        
-                                        $(document).trigger('transact-success');
-                                        
-                                    }).fail(function(data) {
-                                        // console.log('subsccribe fail');
-                                        reject('Error Subscribing');
-                                    });
+                                // Card saved - now set up the subscription
+                                $.ajax({
+                                    type: 'POST',
+                                    url: '/transact/subscribe',
+                                    data: {
+                                        setupIntent: setup_intent.id
+                                    },
+                                    headers: {
+                                        'Accept' : "application/json"
+                                    }
+                                }).done(function(data, xhr, request) {
+
+                                    widget.succeed();
+
+                                }).fail(function(data) {
+                                    // The card is saved but the subscription may or may not
+                                    // have been set up, so don't offer another try: trying
+                                    // again could set up a second subscription.
+                                    widget.failFunction(widget.messages.subscribe, false);
                                 });
                             }
                         });
@@ -202,12 +227,64 @@ var StripeUI = {
         this.startFunction = fn;
     },
 
-    failFunction: function(error) {
+    // Messages for failures that don't come with one from Stripe or the server.
+    // A site can replace them with the widget's "messages" option.
+    messages: {
+        general: 'Sorry, something went wrong and your payment was not completed. Please try again.',
+        validation: 'Please check the details you have entered, then try again.',
+        subscribe: 'Sorry, we could not confirm your subscription. Please contact us before trying again, so we can check whether it was set up.'
+    },
+
+    // The message from a failed server request, or the fallback if it has none
+    // (for example a server error page, an expired session or a lost connection).
+    responseMessage: function(xhr, fallback) {
+        if (xhr && xhr.responseJSON && xhr.responseJSON.message) {
+            return xhr.responseJSON.message;
+        }
+        return fallback;
+    },
+
+    // While a payment is being taken: the button is disabled, and the browser
+    // asks before the page is refreshed or closed.
+    setProcessing: function(processing) {
+        this.processing = processing;
+        $(this.element).find('#stripe-submit')
+            .prop('disabled', processing)
+            .attr('aria-busy', processing ? 'true' : 'false');
+
+        if (processing) {
+            window.addEventListener('beforeunload', this.warnBeforeLeaving);
+        } else {
+            window.removeEventListener('beforeunload', this.warnBeforeLeaving);
+        }
+    },
+
+    warnBeforeLeaving: function(e) {
+        e.preventDefault();
+        e.returnValue = '';   // older browsers need this to show their prompt
+    },
+
+    // Payment complete: stop asking before leaving (the host page moves on next),
+    // but keep the button disabled.
+    succeed: function() {
+        window.removeEventListener('beforeunload', this.warnBeforeLeaving);
+        $(document).trigger('transact-success');
+    },
+
+    failFunction: function(error, allowRetry) {
 
         // populate an error message on the UI.
-        $('#card-errors').html(error);
+        $('#card-errors').html(error || this.messages.general);
 
         $('#paymentspinner').modal('hide');
+
+        // Allow another try, unless trying again could take a second payment
+        this.started = false;
+        if (allowRetry === false) {
+            window.removeEventListener('beforeunload', this.warnBeforeLeaving);
+        } else {
+            this.setProcessing(false);
+        }
 
         // post the failure to the transact table.
         if(this.intent) {

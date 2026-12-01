@@ -115,6 +115,8 @@
         <h4 class="text-center">Please wait...</h4>
     
         <p class="text-center">Processing your payment.</p>
+
+        <p class="text-center small">Please don't refresh or close this page.</p>
     
     </x-cms-modal>
     
