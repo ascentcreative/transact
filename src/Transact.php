@@ -65,7 +65,7 @@ class Transact {
 
 
             $intent = $stripe->paymentIntents->create([
-                'amount' => floor($model->getTransactionAmount() * 100), // ensure no DP
+                'amount' => (int) round($model->getTransactionAmount() * 100), // nearest penny, as an integer (floor could lose a penny: 19.99 * 100 = 1998.9999...)
                 'currency' => 'gbp',
                 'description' => $model->getTransactionDescription() ?? null,
                 'payment_method'=> $paymentMethod,
