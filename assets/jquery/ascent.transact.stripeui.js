@@ -157,6 +157,10 @@ var StripeUI = {
                         ).then(function (result) {
                             if(result.error) {
                                 widget.failFunction(result.error.message);
+                            } else if(widget.intent.setup_future_usage) {
+                                // v2.1: paid, and the card was kept for later
+                                // payments - now start the subscription schedule
+                                widget.subscribe({ paymentIntent: widget.intent.id });
                             } else {
                                 // success?? or should we poll waiting for the webhook?
                                 widget.succeed();
@@ -182,25 +186,7 @@ var StripeUI = {
                                 widget.failFunction(result.error.message);
                             } else {
                                 // Card saved - now set up the subscription
-                                $.ajax({
-                                    type: 'POST',
-                                    url: '/transact/subscribe',
-                                    data: {
-                                        setupIntent: setup_intent.id
-                                    },
-                                    headers: {
-                                        'Accept' : "application/json"
-                                    }
-                                }).done(function(data, xhr, request) {
-
-                                    widget.succeed();
-
-                                }).fail(function(data) {
-                                    // The card is saved but the subscription may or may not
-                                    // have been set up, so don't offer another try: trying
-                                    // again could set up a second subscription.
-                                    widget.failFunction(widget.messages.subscribe, false);
-                                });
+                                widget.subscribe({ setupIntent: setup_intent.id });
                             }
                         });
                     }
@@ -264,6 +250,37 @@ var StripeUI = {
         e.returnValue = '';   // older browsers need this to show their prompt
     },
 
+    // Start the subscription schedule, after a saved card (setupIntent) or a
+    // payment that also saved the card (paymentIntent).
+    // The CSRF token: from the page's meta tag, or the surrounding form
+    csrfToken: function() {
+        return $('meta[name="csrf-token"]').attr('content')
+            || $(this.element).parents('form').find('input[name="_token"]').val();
+    },
+
+    subscribe: function(data) {
+        let widget = this;
+        data._token = widget.csrfToken();
+
+        $.ajax({
+            type: 'POST',
+            url: '/transact/subscribe',
+            data: data,
+            headers: {
+                'Accept' : "application/json"
+            }
+        }).done(function(data, xhr, request) {
+
+            widget.succeed();
+
+        }).fail(function(data) {
+            // The card is saved but the subscription may or may not
+            // have been set up, so don't offer another try: trying
+            // again could set up a second subscription.
+            widget.failFunction(widget.messages.subscribe, false);
+        });
+    },
+
     // Payment complete: stop asking before leaving (the host page moves on next),
     // but keep the button disabled.
     succeed: function() {
@@ -275,6 +292,9 @@ var StripeUI = {
 
         // populate an error message on the UI.
         $('#card-errors').html(error || this.messages.general);
+
+        // Let the host page react (e.g. show a way to get help)
+        $(document).trigger('transact-fail', [error || this.messages.general]);
 
         $('#paymentspinner').modal('hide');
 
@@ -292,7 +312,7 @@ var StripeUI = {
                 type: 'POST',
                 url: '/transact/fail',
                 data: {
-                    '_token': $('meta[name="csrf-token"]').attr('content'),
+                    '_token': this.csrfToken(),
                     reference: this.intent ? this.intent.id : '',
                     message: error
                 },

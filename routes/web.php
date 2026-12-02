@@ -8,16 +8,22 @@ Route::get('/transact/return', function() {
     return view("transact::return");
 });
 
-Route::post('/transact/subscribe', function() {
-    // dd(request()->all());
-    // $t = Transaction::where('uuid', request()->transaction_id)->first();
-    return \AscentCreative\Transact\Transact::subscribe(request()->setupIntent);
-});
 
 Route::post('/transact/stripe', [AscentCreative\Transact\Controllers\WebhookController::class, 'stripe']);
 
 
 Route::middleware(['web'])->group(function() {
+
+    // Starts the subscription schedule after a confirmed setup intent, or
+    // (v2.1) after a payment that also saved the card. In the web group so
+    // the logged-in user is known (see Transact::refuseSchedule); the widget
+    // sends the CSRF token.
+    Route::post('/transact/subscribe', function() {
+        if (request()->paymentIntent) {
+            return \AscentCreative\Transact\Transact::subscribeFromPayment(request()->paymentIntent);
+        }
+        return \AscentCreative\Transact\Transact::subscribe(request()->setupIntent);
+    });
     Route::get('/transact/poll-reference/{transaction:reference}', function(AscentCreative\Transact\Models\Transaction $transaction) {
         return $transaction->status;
     });
